@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -437,12 +437,79 @@ pub fn build(
 
 // ---------------------------------------------------------------- applying
 
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct Undo {
     pub action: Option<Action>,
     /// (original, new) for moves; (original, copy) for copies.
     pub done: Vec<(PathBuf, PathBuf)>,
     pub created_dirs: Vec<PathBuf>,
+}
+
+/// One line of the undo journal. The journal is written as the run goes, one
+/// line per file, so a crash or a dropped network share can still be undone.
+#[derive(Serialize, Deserialize)]
+enum Entry {
+    Start(Action),
+    Dir(PathBuf),
+    Done(PathBuf, PathBuf),
+}
+
+/// Where the journal of the last run lives.
+pub fn journal_path() -> Option<PathBuf> {
+    dirs::data_dir().map(|d| d.join("Tagsort").join("last-run.jsonl"))
+}
+
+struct Journal(Option<fs::File>);
+
+impl Journal {
+    fn create(path: Option<&Path>, action: Action) -> Self {
+        let file = path.and_then(|p| {
+            fs::create_dir_all(p.parent()?).ok()?;
+            fs::File::create(p).ok()
+        });
+        let mut j = Journal(file);
+        j.write(&Entry::Start(action));
+        j
+    }
+
+    fn write(&mut self, e: &Entry) {
+        if let Some(f) = &mut self.0 {
+            let mut line = serde_json::to_vec(e).unwrap_or_default();
+            line.push(b'\n');
+            // Unbuffered: each line reaches the disk before the next file is touched.
+            let _ = f.write_all(&line);
+        }
+    }
+}
+
+/// Reads a journal back. Lines cut short by a crash are ignored.
+pub fn load_journal(path: &Path) -> Option<Undo> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut u = Undo::default();
+    for line in text.lines() {
+        match serde_json::from_str::<Entry>(line) {
+            Ok(Entry::Start(a)) => u.action = Some(a),
+            Ok(Entry::Dir(d)) => u.created_dirs.push(d),
+            Ok(Entry::Done(a, b)) => u.done.push((a, b)),
+            Err(_) => {}
+        }
+    }
+    (u.action.is_some() && !u.done.is_empty()).then_some(u)
+}
+
+/// Rewrites the journal to hold `u` (what is left to undo), or removes it.
+pub fn save_journal(path: &Path, u: &Undo) {
+    if u.done.is_empty() {
+        let _ = fs::remove_file(path);
+        return;
+    }
+    let mut j = Journal::create(Some(path), u.action.unwrap_or(Action::Move));
+    for d in &u.created_dirs {
+        j.write(&Entry::Dir(d.clone()));
+    }
+    for (a, b) in &u.done {
+        j.write(&Entry::Done(a.clone(), b.clone()));
+    }
 }
 
 pub struct Outcome {
@@ -452,18 +519,45 @@ pub struct Outcome {
     pub errors: Vec<String>,
 }
 
+/// Copies under a hidden temporary name and renames it into place once the copy
+/// is complete, so a dropped connection never leaves a half file under the real
+/// name. Keeps the modified time.
+fn copy_file(src: &Path, dst: &Path) -> io::Result<()> {
+    let name = dst.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dst.with_file_name(format!(".{name}.tagsort-part"));
+    let result = (|| {
+        fs::copy(src, &tmp)?;
+        if let Ok(modified) = fs::metadata(src).and_then(|m| m.modified()) {
+            let f = fs::OpenOptions::new().write(true).open(&tmp)?;
+            let _ = f.set_modified(modified);
+        }
+        if dst.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "destination appeared during the copy",
+            ));
+        }
+        fs::rename(&tmp, dst)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
 fn move_file(src: &Path, dst: &Path) -> io::Result<()> {
     match fs::rename(src, dst) {
         Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(e),
         Err(_) => {
-            // Probably a different drive: copy, then delete.
-            fs::copy(src, dst)?;
+            // Usually a different drive or share: copy, then delete the original.
+            copy_file(src, dst)?;
             fs::remove_file(src)
         }
     }
 }
 
-fn ensure_dir(dir: &Path, created: &mut Vec<PathBuf>) -> io::Result<()> {
+fn ensure_dir(dir: &Path, undo: &mut Undo, journal: &mut Journal) -> io::Result<()> {
     let mut missing = Vec::new();
     let mut d = Some(dir);
     while let Some(p) = d {
@@ -475,7 +569,10 @@ fn ensure_dir(dir: &Path, created: &mut Vec<PathBuf>) -> io::Result<()> {
     }
     fs::create_dir_all(dir)?;
     missing.reverse();
-    created.extend(missing);
+    for m in missing {
+        journal.write(&Entry::Dir(m.clone()));
+        undo.created_dirs.push(m);
+    }
     Ok(())
 }
 
@@ -499,7 +596,9 @@ pub fn apply(
     action: Action,
     conflict: Conflict,
     progress: &Arc<AtomicUsize>,
+    journal: Option<&Path>,
 ) -> Outcome {
+    let mut journal = Journal::create(journal, action);
     let mut out = Outcome {
         undo: Undo {
             action: Some(action),
@@ -512,7 +611,7 @@ pub fn apply(
     for op in ops {
         progress.fetch_add(1, Ordering::Relaxed);
         let dir = op.dst.parent().unwrap();
-        if let Err(e) = ensure_dir(dir, &mut out.undo.created_dirs) {
+        if let Err(e) = ensure_dir(dir, &mut out.undo, &mut journal) {
             out.errors.push(format!("{}: {e}", dir.display()));
             continue;
         }
@@ -558,13 +657,14 @@ pub fn apply(
         for (i, (s, d)) in pairs.into_iter().enumerate() {
             let r = match action {
                 Action::Move => move_file(&s, &d),
-                Action::Copy => fs::copy(&s, &d).map(|_| ()),
+                Action::Copy => copy_file(&s, &d),
             };
             match r {
                 Ok(()) => {
                     if i == 0 {
                         out.files += 1;
                     }
+                    journal.write(&Entry::Done(s.clone(), d.clone()));
                     out.undo.done.push((s, d));
                 }
                 Err(e) => {
@@ -579,11 +679,20 @@ pub fn apply(
     out
 }
 
-pub fn undo(u: &Undo) -> Vec<String> {
+/// Undoes a run. Returns the errors and what could not be undone (to retry).
+pub fn undo(u: &Undo, progress: &Arc<AtomicUsize>) -> (Vec<String>, Undo) {
     let mut errors = Vec::new();
+    let mut left = Undo {
+        action: u.action,
+        ..Default::default()
+    };
     for (orig, new) in u.done.iter().rev() {
+        progress.fetch_add(1, Ordering::Relaxed);
         let r = match u.action {
-            Some(Action::Copy) => fs::remove_file(new),
+            Some(Action::Copy) => match fs::remove_file(new) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                r => r,
+            },
             _ => {
                 if orig.exists() {
                     Err(io::Error::new(
@@ -591,18 +700,26 @@ pub fn undo(u: &Undo) -> Vec<String> {
                         "original path is taken again",
                     ))
                 } else {
+                    if let Some(p) = orig.parent() {
+                        let _ = fs::create_dir_all(p);
+                    }
                     move_file(new, orig)
                 }
             }
         };
         if let Err(e) = r {
             errors.push(format!("{}: {e}", new.display()));
+            left.done.insert(0, (orig.clone(), new.clone()));
         }
     }
     for d in u.created_dirs.iter().rev() {
-        let _ = fs::remove_dir(d); // only succeeds when empty
+        // Only succeeds when empty. Finder's .DS_Store would keep it alive: drop that first.
+        let _ = fs::remove_file(d.join(".DS_Store"));
+        if fs::remove_dir(d).is_err() && d.exists() {
+            left.created_dirs.insert(0, d.clone());
+        }
     }
-    errors
+    (errors, left)
 }
 
 #[cfg(test)]
@@ -709,11 +826,13 @@ mod e2e {
         fs::create_dir_all(dir.join("Big Band")).unwrap();
         fs::write(dir.join("Big Band/a0.mp3"), b"old").unwrap();
         let p = build(&metas, &dir, &r, &ov);
+        let journal = dir.join(".journal.jsonl");
         let out = apply(
             &p.ops,
             Action::Move,
             Conflict::Rename,
             &Arc::new(AtomicUsize::new(0)),
+            Some(&journal),
         );
         assert!(out.errors.is_empty(), "{:?}", out.errors);
         assert!(dir.join("Big Band/a0 (2).mp3").exists());
@@ -723,13 +842,43 @@ mod e2e {
         assert!(dir.join("Some Channel/v.jpg").exists());
         assert!(dir.join("lonely.flac").exists());
 
-        let errs = undo(&out.undo);
+        // Undo from the journal on disk, as after a restart.
+        let loaded = load_journal(&journal).expect("journal");
+        assert_eq!(loaded.done, out.undo.done);
+        assert_eq!(loaded.created_dirs, out.undo.created_dirs);
+        let (errs, left) = undo(&loaded, &Arc::new(AtomicUsize::new(0)));
         assert!(errs.is_empty(), "{errs:?}");
+        assert!(left.done.is_empty());
         assert!(
             dir.join("a0.mp3").exists() && dir.join("v.jpg").exists() && dir.join("s.mp3").exists()
         );
         assert!(!dir.join("Some Channel").exists());
         assert!(dir.join("Big Band/a0.mp3").exists()); // pre-existing file untouched
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn copy_is_atomic_and_keeps_mtime() {
+        let dir = std::env::temp_dir().join(format!("tagsort-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("a.mp3");
+        fs::write(&src, b"data").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&src)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let dst = dir.join("b.mp3");
+        copy_file(&src, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"data");
+        assert_eq!(fs::metadata(&dst).unwrap().modified().unwrap(), old);
+        assert!(!dir.join(".b.mp3.tagsort-part").exists());
+        // Never overwrites.
+        assert!(copy_file(&src, &dst).is_err());
+        assert!(!dir.join(".b.mp3.tagsort-part").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 }
