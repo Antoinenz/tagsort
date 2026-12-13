@@ -36,6 +36,12 @@ fn main() -> eframe::Result {
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
         viewport = viewport.with_icon(icon);
     }
+    // An empty icon stops eframe from putting its own default logo in the
+    // Dock at runtime, which would hide the bundle's icon.
+    #[cfg(target_os = "macos")]
+    {
+        viewport = viewport.with_icon(egui::IconData::default());
+    }
     let options = eframe::NativeOptions {
         viewport,
         // OpenGL: the wgpu backend draws a blank window on current macOS.
