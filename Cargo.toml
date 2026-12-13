@@ -1,6 +1,6 @@
 [package]
 name = "tagsort"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 description = "Sort media files into folders by their metadata"
 authors = ["Antoine Rossi"]
