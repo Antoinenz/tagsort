@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0 (2026-12-14)
+
+### Added
+- App icon (Icon Composer, with Liquid Glass on macOS 26+), also on the Windows .exe and the window on Linux.
+- Menus: the native menu bar on macOS (File, Edit, View, Sort, Window, Help, with shortcuts such as ⌘O, ⌘R, ⌘1/⌘2, ⌘F, ⌘↩) and a menu bar in the window on Windows and Linux (Ctrl shortcuts).
+- The last run is written to an undo journal on disk, file by file: it can be undone after quitting the app, a crash or a dropped network share. Files that could not be put back stay in the journal to retry.
+
+### Changed
+- Copies (and moves between drives or shares) are written under a hidden temporary name and renamed into place when complete, so a dropped connection never leaves a half file under the real name. They keep the original modified date.
+- Undo runs in the background with a progress bar.
+- Only tags are read (no duration scan, no cover art), so scanning a network share fetches much less of each file.
+
 ## 0.1.0 (2026-12-14)
 
 First release.

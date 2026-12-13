@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/icon-256.png" width="112" height="112" alt="Tagsort icon" />
+
 # Tagsort
 
 **A small desktop app, written in Rust, that sorts media files into folders by their metadata.**
@@ -19,8 +21,9 @@ Choose a folder and it reads each file's artist, uploader, album, etc. Then pick
 - **Only when it makes sense**: sort a group only when it has at least N files and/or its folder already exists (matched without regard to case); tick or untick any group by hand
 - **Main artist only**: "X feat. Y" goes into X's folder
 - **Keeps files together**: thumbnails, subtitles and `.info.json` move with their media file
-- **Safe**: preview of every move, " (2)" or skip on name clashes, move or copy, undo of the last run
-- **Cross-platform**: one small binary for macOS, Windows and Linux
+- **Safe**: preview of every move, " (2)" or skip on name clashes, move or copy; the last run is journalled to disk as it goes, so it can be undone even after a crash or a dropped network share
+- **Good on network shares**: reads only the tags, copies under a temporary name and renames it into place, keeps modified dates
+- **Cross-platform**: native menu bar on macOS, in-window menus with Ctrl shortcuts on Windows and Linux
 
 ## Installation
 
@@ -42,7 +45,7 @@ To build from source: `cargo run --release -- /path/to/folder` (the folder argum
 
 1. Choose a folder (tick **Include subfolders** to scan deeper).
 2. Set the rules on the left. The **Folders** tab shows which groups will be sorted and why; **Files** shows every file's details and where it goes.
-3. Click **Move N files**. **Undo last run** puts everything back.
+3. Click **Move N files** (⌘↩ / Ctrl+Enter). **Undo last run** (Sort menu) puts everything back, even after restarting the app.
 
 ## License
 
