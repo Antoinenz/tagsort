@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.1] - 2026-12-14
+
+- ffprobe is found when Tagsort is opened from the Finder (Homebrew and other usual install folders are searched, not only PATH).
+
 ## 0.3.0 (2026-12-14)
 
 ### Added

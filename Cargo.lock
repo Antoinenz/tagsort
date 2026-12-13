@@ -3968,7 +3968,7 @@ dependencies = [
 
 [[package]]
 name = "tagsort"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "dirs",
  "ed25519-dalek",

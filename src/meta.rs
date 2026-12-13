@@ -47,8 +47,42 @@ pub fn is_media(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Where ffprobe is. Apps opened from the Finder do not get the shell's PATH,
+/// so the usual install folders are searched too.
+fn ffprobe_path() -> &'static std::path::Path {
+    static P: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        let file = if cfg!(windows) {
+            "ffprobe.exe"
+        } else {
+            "ffprobe"
+        };
+        let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        for d in [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/opt/local/bin",
+            "/usr/bin",
+            "/snap/bin",
+        ] {
+            dirs.push(d.into());
+        }
+        if let Some(h) = dirs::home_dir() {
+            dirs.push(h.join(".local").join("bin"));
+            dirs.push(h.join("scoop").join("shims"));
+            dirs.push(h.join("AppData/Local/Microsoft/WinGet/Links"));
+        }
+        dirs.into_iter()
+            .map(|d| d.join(file))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from(file))
+    })
+}
+
 pub fn ffprobe_available() -> bool {
-    Command::new("ffprobe")
+    Command::new(ffprobe_path())
         .arg("-version")
         .output()
         .map(|o| o.status.success())
@@ -249,7 +283,7 @@ fn strip_bracket_suffix(s: &str) -> &str {
 }
 
 fn ffprobe_tags(path: &Path) -> Option<HashMap<String, String>> {
-    let out = Command::new("ffprobe")
+    let out = Command::new(ffprobe_path())
         .args(["-v", "quiet", "-print_format", "json", "-show_format"])
         .arg(path)
         .output()
