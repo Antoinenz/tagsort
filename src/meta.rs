@@ -136,7 +136,12 @@ pub fn read(
     };
 
     // 1. Embedded tags.
-    if let Ok(tagged) = lofty::read_from_path(path)
+    // Tags only: no duration/bitrate scan and no cover art, so little of each
+    // file has to come over the network on a share.
+    let opts = lofty::config::ParseOptions::new()
+        .read_properties(false)
+        .read_cover_art(false);
+    if let Ok(tagged) = lofty::probe::Probe::open(path).and_then(|p| p.options(opts).read())
         && let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag())
     {
         let mut any = false;
