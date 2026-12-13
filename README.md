@@ -1,30 +1,49 @@
+<div align="center">
+
 # Tagsort
 
-A small desktop app (macOS, Windows, Linux) that reads the metadata of the media files in a folder and sorts them into subfolders.
+**A small desktop app, written in Rust, that sorts media files into folders by their metadata.**
 
-## Run
+Choose a folder and it reads each file's artist, uploader, album, etc. Then pick the rules and it moves the files into subfolders. Undo is one click.
 
-```sh
-cargo run --release              # or: cargo run --release -- /path/to/folder
-```
+<br>
 
-ffmpeg's `ffprobe` on the PATH is optional. With it, tags in mkv, webm, avi and similar files are read too.
+<img src="docs/screenshots/main.png" width="760" alt="Tagsort main window" />
 
-## What it reads
+</div>
 
-1. Embedded tags (mp3, m4a, flac, ogg, opus, wav, mp4…): title, artist, album artist, album, genre, year.
-2. `ffprobe`, for containers the tag reader does not handle.
-3. yt-dlp `.info.json` files next to the media: uploader/channel, title, year.
-4. The file name, `Artist - Title [id]`, when nothing else has a value.
+## Features
 
-## Rules
+- **Reads metadata from**: embedded tags (mp3, m4a, flac, ogg, opus, wav, mp4…), `ffprobe` for mkv, webm, avi and similar files, yt-dlp `.info.json` files, and the file name (`Artist - Title [id]`)
+- **Sort by**: artist, album artist, uploader, album, genre or year, with fallbacks (e.g. artist, else uploader) and an optional subfolder (e.g. album)
+- **Only when it makes sense**: sort a group only when it has at least N files and/or its folder already exists (matched without regard to case); tick or untick any group by hand
+- **Main artist only**: "X feat. Y" goes into X's folder
+- **Keeps files together**: thumbnails, subtitles and `.info.json` move with their media file
+- **Safe**: preview of every move, " (2)" or skip on name clashes, move or copy, undo of the last run
+- **Cross-platform**: one small binary for macOS, Windows and Linux
 
-- Sort by artist, album artist, uploader, album, genre or year, with up to two fallbacks (e.g. artist, else uploader), and an optional subfolder (e.g. album).
-- Only sort a group when it has at least N files, and/or when a folder with that name already exists (matched without regard to case).
-- Untick or tick any group by hand.
-- Files with no value stay put or go to a folder like `_Unknown`.
-- Destination is the scanned folder or another one; move or copy; on a name clash add " (2)" or skip.
-- Files with the same name (thumbnail, subtitles, `.info.json`) move with their media file.
-- "Undo last run" puts everything back and removes the folders it created.
+## Installation
 
-Settings are remembered between runs.
+Download the latest build from the [Releases](https://github.com/Antoinenz/tagsort/releases/latest) page.
+
+| Platform | File |
+|----------|------|
+| macOS (Apple silicon and Intel) | `Tagsort-macos-universal.zip` |
+| Windows | `tagsort-windows-x86_64.zip` |
+| Linux | `tagsort-linux-x86_64.tar.gz`, `tagsort-linux-aarch64.tar.gz` |
+
+The macOS app is not notarized: the first time, right-click it and choose **Open**, or run `xattr -dr com.apple.quarantine Tagsort.app`.
+
+Optional: install ffmpeg (`brew install ffmpeg`, `winget install ffmpeg`, `apt install ffmpeg`) so `ffprobe` can read tags from video containers.
+
+To build from source: `cargo run --release -- /path/to/folder` (the folder argument is optional).
+
+## Usage
+
+1. Choose a folder (tick **Include subfolders** to scan deeper).
+2. Set the rules on the left. The **Folders** tab shows which groups will be sorted and why; **Files** shows every file's details and where it goes.
+3. Click **Move N files**. **Undo last run** puts everything back.
+
+## License
+
+[MIT](LICENSE) © Antoine Rossi
