@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Tagsort
+GenericName=Media Sorter
+Comment=Sort media files into folders by their metadata
+Exec=tagsort %f
+Icon=tagsort
+Terminal=false
+Categories=AudioVideo;Utility;FileTools;
+Keywords=music;video;tags;sort;organize;
