@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 (2026-12-14)
+
+### Added
+- Installers: a disk image for macOS, a Windows installer (installs for your user only, no administrator prompt; Start menu entry, optional desktop shortcut, uninstaller) and `.deb` packages for Linux.
+- Built-in updater: checks GitHub once a day (or from **Check for Updates…**), shows what's new, then downloads, installs and restarts in one click. Every download is checked against a signed list of checksums, so a damaged or tampered file is refused. Automatic checks can be turned off, and a version can be skipped.
+- `tagsort --update` updates from the command line.
+
+### Changed
+- The repository is now public.
+
 ## 0.2.0 (2026-12-14)
 
 ### Added

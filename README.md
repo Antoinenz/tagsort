@@ -29,13 +29,15 @@ Choose a folder and it reads each file's artist, uploader, album, etc. Then pick
 
 Download the latest build from the [Releases](https://github.com/Antoinenz/tagsort/releases/latest) page.
 
-| Platform | File |
-|----------|------|
-| macOS (Apple silicon and Intel) | `Tagsort-macos-universal.zip` |
-| Windows | `tagsort-windows-x86_64.zip` |
-| Linux | `tagsort-linux-x86_64.tar.gz`, `tagsort-linux-aarch64.tar.gz` |
+| Platform | Installer | Portable |
+|----------|-----------|----------|
+| macOS (Apple silicon and Intel) | `Tagsort-macos-universal.dmg` | `Tagsort-macos-universal.zip` |
+| Windows | `tagsort-setup-windows-x86_64.exe` | `tagsort-windows-x86_64.zip` |
+| Linux | `tagsort_<version>_amd64.deb` / `_arm64.deb` | `tagsort-linux-x86_64.tar.gz` / `-aarch64` |
 
-The macOS app is not notarized: the first time, right-click it and choose **Open**, or run `xattr -dr com.apple.quarantine Tagsort.app`.
+Tagsort keeps itself up to date: it checks for a new release once a day and updates in one click (Tagsort → **Check for Updates…** on macOS, **Help** elsewhere). Updates are verified against a signed checksum list before they are installed. Installs from the `.deb` are updated with the next `.deb` instead.
+
+The macOS app is not notarized: the first time, right-click it and choose **Open**, or run `xattr -dr com.apple.quarantine /Applications/Tagsort.app`. Put it in Applications (or any folder you can write to) so it can update itself.
 
 Optional: install ffmpeg (`brew install ffmpeg`, `winget install ffmpeg`, `apt install ffmpeg`) so `ffprobe` can read tags from video containers.
 
