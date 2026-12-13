@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod menu;
 mod meta;
 mod plan;
 
@@ -14,16 +15,24 @@ use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 use serde::{Deserialize, Serialize};
 
+use menu::{Cmd, MenuState};
 use meta::FileMeta;
 use plan::{Action, Combine, Conflict, Field, Outcome, Plan, Rules, Status};
 
 fn main() -> eframe::Result {
     env_logger::init();
+    #[allow(unused_mut)]
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([900.0, 500.0])
+        .with_title("Tagsort");
+    // macOS takes the icon from the app bundle (Liquid Glass); elsewhere the window carries it.
+    #[cfg(not(target_os = "macos"))]
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([900.0, 500.0])
-            .with_title("Tagsort"),
+        viewport,
         // OpenGL: the wgpu backend draws a blank window on current macOS.
         renderer: eframe::Renderer::Glow,
         ..Default::default()
@@ -86,6 +95,11 @@ struct App {
     scanned_root: Option<PathBuf>,
     scan: Option<Job<Vec<FileMeta>>>,
     apply_job: Option<Job<Outcome>>,
+    undo_job: Option<Job<(Vec<String>, plan::Undo)>>,
+    focus_search: bool,
+    show_about: bool,
+    #[cfg(target_os = "macos")]
+    native_menu: menu::NativeMenu,
     plan: Plan,
     plan_dirty: bool,
     planned_rules: Option<Rules>,
@@ -116,6 +130,11 @@ impl App {
             scanned_root: None,
             scan: None,
             apply_job: None,
+            undo_job: None,
+            focus_search: false,
+            show_about: false,
+            #[cfg(target_os = "macos")]
+            native_menu: menu::NativeMenu::install(&cc.egui_ctx),
             plan: Plan::default(),
             plan_dirty: true,
             planned_rules: None,
@@ -123,7 +142,8 @@ impl App {
             tab: Tab::Plan,
             group_filter: GroupFilter::All,
             search: String::new(),
-            last_undo: None,
+            // A run from an earlier session (or one cut short) can still be undone.
+            last_undo: plan::journal_path().and_then(|p| plan::load_journal(&p)),
             status: "Choose a folder to start.".into(),
             errors: Vec::new(),
             confirm_apply: false,
@@ -135,7 +155,7 @@ impl App {
     }
 
     fn busy(&self) -> bool {
-        self.scan.is_some() || self.apply_job.is_some()
+        self.scan.is_some() || self.apply_job.is_some() || self.undo_job.is_some()
     }
 
     fn start_scan(&mut self) {
@@ -205,9 +225,91 @@ impl App {
         let total = ops.len();
         let d = done.clone();
         thread::spawn(move || {
-            let _ = tx.send(plan::apply(&ops, action, conflict, &d));
+            let journal = plan::journal_path();
+            let _ = tx.send(plan::apply(&ops, action, conflict, &d, journal.as_deref()));
         });
         self.apply_job = Some(Job { done, total, rx });
+    }
+
+    fn start_undo(&mut self) {
+        let Some(u) = self.last_undo.take() else {
+            return;
+        };
+        let done = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = channel();
+        let total = u.done.len();
+        let d = done.clone();
+        thread::spawn(move || {
+            let result = plan::undo(&u, &d);
+            if let Some(p) = plan::journal_path() {
+                plan::save_journal(&p, &result.1);
+            }
+            let _ = tx.send(result);
+        });
+        self.undo_job = Some(Job { done, total, rx });
+        self.status = format!("Undoing {total} files…");
+    }
+
+    fn menu_state(&self) -> MenuState {
+        let verb = if self.saved.rules.action == Action::Copy {
+            "Copy"
+        } else {
+            "Move"
+        };
+        MenuState {
+            busy: self.busy(),
+            has_folder: Path::new(self.saved.source.trim()).is_dir(),
+            apply_label: format!("{verb} {} Files", self.plan.ops.len()),
+            can_apply: !self.busy() && !self.plan.ops.is_empty(),
+            can_undo: !self.busy() && self.last_undo.is_some(),
+            has_overrides: !self.overrides.is_empty(),
+            files_tab: self.tab == Tab::Files,
+            subfolders: self.saved.recursive,
+        }
+    }
+
+    fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
+        let s = self.menu_state();
+        match cmd {
+            Cmd::OpenFolder if !s.busy => {
+                if let Some(p) = pick_folder(&self.saved.source) {
+                    self.saved.source = p;
+                    self.start_scan();
+                }
+            }
+            Cmd::Rescan if !s.busy => self.start_scan(),
+            Cmd::ChooseDestination if !s.busy => {
+                let start = if self.saved.rules.dest.is_empty() {
+                    self.saved.source.clone()
+                } else {
+                    self.saved.rules.dest.clone()
+                };
+                if let Some(p) = pick_folder(&start) {
+                    self.saved.rules.dest = p;
+                    self.saved.rules.dest_is_source = false;
+                }
+            }
+            Cmd::Reveal => reveal(Path::new(self.saved.source.trim())),
+            Cmd::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Cmd::ShowFolders => self.tab = Tab::Plan,
+            Cmd::ShowFiles => self.tab = Tab::Files,
+            Cmd::Find => self.focus_search = true,
+            Cmd::ToggleSubfolders if !s.busy => {
+                self.saved.recursive = !self.saved.recursive;
+                if s.has_folder {
+                    self.start_scan();
+                }
+            }
+            Cmd::Apply if s.can_apply => self.confirm_apply = true,
+            Cmd::UndoLastRun if s.can_undo => self.start_undo(),
+            Cmd::ResetOverrides => {
+                self.overrides.clear();
+                self.plan_dirty = true;
+            }
+            Cmd::About => self.show_about = true,
+            Cmd::Website => open_path("https://github.com/Antoinenz/tagsort"),
+            _ => {}
+        }
     }
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
@@ -261,6 +363,29 @@ impl App {
         }
     }
 
+    fn poll_undo(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.undo_job else {
+            return;
+        };
+        match job.rx.try_recv() {
+            Ok((errors, left)) => {
+                self.status = if errors.is_empty() {
+                    "Undone.".into()
+                } else {
+                    format!(
+                        "Undone, but {} files could not be put back. Try Undo again later.",
+                        errors.len()
+                    )
+                };
+                self.errors = errors;
+                self.last_undo = (!left.done.is_empty()).then_some(left);
+                self.undo_job = None;
+                self.start_scan();
+            }
+            Err(_) => ctx.request_repaint(),
+        }
+    }
+
     fn refresh_plan(&mut self) {
         let rules_changed = self.planned_rules.as_ref() != Some(&self.saved.rules);
         if !(self.plan_dirty || rules_changed) || self.scan.is_some() {
@@ -296,6 +421,24 @@ fn pick_folder(start: &str) -> Option<String> {
     d.pick_folder().map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Opens a folder in the file manager, or a URL in the browser.
+fn open_path(target: &str) {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(program).arg(target).spawn();
+}
+
+fn reveal(dir: &Path) {
+    if dir.is_dir() {
+        open_path(&dir.to_string_lossy());
+    }
+}
+
 const GREEN: Color32 = Color32::from_rgb(90, 180, 110);
 const AMBER: Color32 = Color32::from_rgb(210, 160, 60);
 
@@ -307,7 +450,25 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
         self.poll_jobs(ctx);
+        self.poll_undo(ctx);
         self.refresh_plan();
+
+        // ------------------------------------------------------------- menus
+        let state = self.menu_state();
+        #[allow(unused_mut)]
+        let mut cmds = menu::shortcuts(ctx, &state);
+        #[cfg(target_os = "macos")]
+        {
+            self.native_menu.sync(&state);
+            cmds.extend(self.native_menu.commands());
+        }
+        #[cfg(not(target_os = "macos"))]
+        egui::Panel::top("menu").show(ui, |ui| {
+            cmds.extend(menu::menu_bar(ui, &state));
+        });
+        for c in cmds {
+            self.run(ctx, c);
+        }
         let busy = self.busy();
 
         // ------------------------------------------------------------ top bar
@@ -360,6 +521,11 @@ impl eframe::App for App {
                         self.apply_job
                             .as_ref()
                             .map(|j| (j.done.load(Ordering::Relaxed), j.total))
+                    })
+                    .or_else(|| {
+                        self.undo_job
+                            .as_ref()
+                            .map(|j| (j.done.load(Ordering::Relaxed), j.total))
                     });
                 if let Some((d, total)) = progress {
                     ui.add(
@@ -410,11 +576,14 @@ impl eframe::App for App {
                     format!("Files ({})", self.metas.len()),
                 );
                 ui.separator();
-                ui.add(
+                let search = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("Search…")
                         .desired_width(220.0),
                 );
+                if std::mem::take(&mut self.focus_search) {
+                    search.request_focus();
+                }
                 if self.tab == Tab::Plan {
                     ui.separator();
                     ui.selectable_value(&mut self.group_filter, GroupFilter::All, "All");
@@ -438,6 +607,35 @@ impl eframe::App for App {
                 Tab::Files => self.files_ui(ui),
             }
         });
+
+        // ------------------------------------------------------- about window
+        if self.show_about {
+            egui::Window::new("About Tagsort")
+                .open(&mut self.show_about)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.vertical_centered(|ui| {
+                        if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!(
+                            "../assets/icon-256.png"
+                        )) {
+                            let tex = ctx.load_texture(
+                                "about-icon",
+                                egui::ColorImage::from_rgba_unmultiplied(
+                                    [icon.width as usize, icon.height as usize],
+                                    &icon.rgba,
+                                ),
+                                Default::default(),
+                            );
+                            ui.add(egui::Image::new(&tex).max_width(96.0));
+                        }
+                        ui.heading("Tagsort");
+                        ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                        ui.label(RichText::new("© 2026 Antoine Rossi · MIT License").weak());
+                    });
+                });
+        }
 
         // ---------------------------------------------------- confirm window
         if self.confirm_apply {
@@ -621,14 +819,7 @@ impl App {
                 )
                 .clicked()
         {
-            let u = self.last_undo.take().unwrap();
-            self.errors = plan::undo(&u);
-            self.status = if self.errors.is_empty() {
-                "Undone.".into()
-            } else {
-                format!("Undone with {} errors.", self.errors.len())
-            };
-            self.start_scan();
+            self.start_undo();
         }
     }
 
