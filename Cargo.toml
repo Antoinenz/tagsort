@@ -1,6 +1,6 @@
 [package]
 name = "tagsort"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Sort media files into folders by their metadata"
 authors = ["Antoine Rossi"]
@@ -9,13 +9,21 @@ repository = "https://github.com/Antoinenz/tagsort"
 
 [dependencies]
 dirs = "7.0.0"
+ed25519-dalek = "3.0.0"
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "x11", "persistence"] }
 egui_extras = "0.38"
 env_logger = "0.11.13"
+flate2 = "1.1.11"
 lofty = "0.26.0"
 rfd = "0.18.0"
+self-replace = "1.5.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
+tar = "0.4.46"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [profile.release]
 lto = "thin"
@@ -26,3 +34,16 @@ muda = "0.22.2"
 
 [target."cfg(windows)".build-dependencies]
 winresource = "0.1.34"
+
+[package.metadata.deb]
+name = "tagsort"
+maintainer = "Antoine Rossi"
+section = "utils"
+extended-description = "Reads tags, ffprobe output, yt-dlp .info.json files and file names, then sorts media files into subfolders by artist, uploader, album and more."
+recommends = "ffmpeg"
+assets = [
+    ["target/release/tagsort", "usr/bin/", "755"],
+    ["packaging/linux/tagsort.desktop", "usr/share/applications/", "644"],
+    ["assets/icon-256.png", "usr/share/icons/hicolor/256x256/apps/tagsort.png", "644"],
+    ["README.md", "usr/share/doc/tagsort/README.md", "644"],
+]

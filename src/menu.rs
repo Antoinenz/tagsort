@@ -20,6 +20,8 @@ pub enum Cmd {
     ResetOverrides,
     About,
     Website,
+    CheckUpdates,
+    ToggleAutoUpdate,
 }
 
 /// What the menus need to know to enable, tick and label their items.
@@ -33,6 +35,8 @@ pub struct MenuState {
     pub has_overrides: bool,
     pub files_tab: bool,
     pub subfolders: bool,
+    pub auto_update: bool,
+    pub checking: bool,
 }
 
 pub const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
@@ -73,6 +77,8 @@ mod native {
         folders: CheckMenuItem,
         files: CheckMenuItem,
         subfolders: CheckMenuItem,
+        check_updates: MenuItem,
+        auto_update: CheckMenuItem,
     }
 
     fn acc(mods: Modifiers, code: Code) -> Option<Accelerator> {
@@ -99,6 +105,9 @@ mod native {
             let undo = MenuItem::new("Undo Last Run", false, None);
             let reset = MenuItem::new("Reset Manual Choices", false, None);
             let website = MenuItem::new("Tagsort on GitHub", true, None);
+            let check_updates = MenuItem::new("Check for Updates…", true, None);
+            let auto_update =
+                CheckMenuItem::new("Check for Updates Automatically", true, true, None);
 
             let about = PredefinedMenuItem::about(
                 Some("About Tagsort"),
@@ -116,6 +125,8 @@ mod native {
                 true,
                 &[
                     &about,
+                    &check_updates,
+                    &auto_update,
                     &sep(),
                     &PredefinedMenuItem::services(None),
                     &sep(),
@@ -211,6 +222,8 @@ mod native {
                 (undo.id().clone(), Cmd::UndoLastRun),
                 (reset.id().clone(), Cmd::ResetOverrides),
                 (website.id().clone(), Cmd::Website),
+                (check_updates.id().clone(), Cmd::CheckUpdates),
+                (auto_update.id().clone(), Cmd::ToggleAutoUpdate),
             ];
             NativeMenu {
                 _menu: menu,
@@ -227,6 +240,8 @@ mod native {
                 folders,
                 files,
                 subfolders,
+                check_updates,
+                auto_update,
             }
         }
 
@@ -255,6 +270,8 @@ mod native {
             self.files.set_checked(s.files_tab);
             self.subfolders.set_checked(s.subfolders);
             self.subfolders.set_enabled(!s.busy);
+            self.check_updates.set_enabled(!s.checking);
+            self.auto_update.set_checked(s.auto_update);
             self.state = Some(s.clone());
         }
     }
@@ -375,6 +392,14 @@ pub fn menu_bar(ui: &mut egui::Ui, s: &MenuState) -> Vec<Cmd> {
         });
         ui.menu_button("Help", |ui| {
             item(ui, "Tagsort on GitHub", "", true, Cmd::Website);
+            ui.separator();
+            item(ui, "Check for Updates…", "", !s.checking, Cmd::CheckUpdates);
+            let auto = if s.auto_update {
+                "✔ Check Automatically"
+            } else {
+                "    Check Automatically"
+            };
+            item(ui, auto, "", true, Cmd::ToggleAutoUpdate);
             ui.separator();
             item(ui, "About Tagsort", "", true, Cmd::About);
         });

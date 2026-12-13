@@ -3,6 +3,7 @@
 mod menu;
 mod meta;
 mod plan;
+mod update;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,10 @@ use plan::{Action, Combine, Conflict, Field, Outcome, Plan, Rules, Status};
 
 fn main() -> eframe::Result {
     env_logger::init();
+    update::init_tls();
+    if std::env::args().nth(1).as_deref() == Some("--update") {
+        std::process::exit(update_from_cli());
+    }
     #[allow(unused_mut)]
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1280.0, 800.0])
@@ -44,6 +49,43 @@ fn main() -> eframe::Result {
     )
 }
 
+/// `tagsort --update`: the same check, download, verification and install as
+/// the app's banner, without a window. Returns the exit code.
+fn update_from_cli() -> i32 {
+    println!(
+        "Tagsort {}: checking for updates…",
+        update::current_version()
+    );
+    let rel = match update::check() {
+        Ok(Some(rel)) => rel,
+        Ok(None) => {
+            println!("Already up to date.");
+            return 0;
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let method = update::method();
+    if let update::Method::Manual(reason) = &method {
+        eprintln!("Tagsort {} is available, but {reason}", rel.version);
+        eprintln!("Download it from {}", rel.page);
+        return 1;
+    }
+    println!("Installing Tagsort {}…", rel.version);
+    match update::install(&rel, &method, &update::Progress::new(), false) {
+        Ok(()) => {
+            println!("Updated to {}.", rel.version);
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
@@ -52,6 +94,9 @@ struct Saved {
     use_ffprobe: bool,
     from_filename: bool,
     rules: Rules,
+    auto_update: bool,
+    last_update_check: u64,
+    skipped_version: String,
 }
 
 impl Default for Saved {
@@ -62,6 +107,9 @@ impl Default for Saved {
             use_ffprobe: true,
             from_filename: true,
             rules: Rules::default(),
+            auto_update: true,
+            last_update_check: 0,
+            skipped_version: String::new(),
         }
     }
 }
@@ -88,7 +136,33 @@ enum GroupFilter {
     Held,
 }
 
+enum Upd {
+    Idle,
+    Checking {
+        manual: bool,
+        rx: Receiver<Result<Option<update::Release>, String>>,
+    },
+    Available(update::Release),
+    UpToDate,
+    Installing {
+        version: String,
+        progress: Arc<update::Progress>,
+        rx: Receiver<Result<(), String>>,
+    },
+    Failed(String),
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 struct App {
+    upd: Upd,
+    upd_method: update::Method,
+    show_notes: Option<update::Release>,
     saved: Saved,
     ffprobe: bool,
     metas: Vec<FileMeta>,
@@ -124,6 +198,9 @@ impl App {
             saved.source = a.clone();
         }
         let mut app = App {
+            upd: Upd::Idle,
+            upd_method: update::method(),
+            show_notes: None,
             saved,
             ffprobe: meta::ffprobe_available(),
             metas: Vec::new(),
@@ -150,6 +227,10 @@ impl App {
         };
         if arg.is_some() {
             app.start_scan();
+        }
+        if app.saved.auto_update && now_secs().saturating_sub(app.saved.last_update_check) > 86_400
+        {
+            app.start_update_check(&cc.egui_ctx, false);
         }
         app
     }
@@ -250,6 +331,153 @@ impl App {
         self.status = format!("Undoing {total} files…");
     }
 
+    fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        if matches!(self.upd, Upd::Checking { .. } | Upd::Installing { .. }) {
+            return;
+        }
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(update::check());
+            ctx.request_repaint();
+        });
+        self.upd = Upd::Checking { manual, rx };
+    }
+
+    fn start_update_install(&mut self, ctx: &egui::Context, rel: update::Release) {
+        let progress = Arc::new(update::Progress::new());
+        let (tx, rx) = channel();
+        let (p, m, c) = (progress.clone(), self.upd_method.clone(), ctx.clone());
+        let version = rel.version.clone();
+        thread::spawn(move || {
+            let _ = tx.send(update::install(&rel, &m, &p, true));
+            c.request_repaint();
+        });
+        self.upd = Upd::Installing {
+            version,
+            progress,
+            rx,
+        };
+    }
+
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        match &self.upd {
+            Upd::Checking { manual, rx } => match rx.try_recv() {
+                Ok(result) => {
+                    let manual = *manual;
+                    if result.is_ok() {
+                        self.saved.last_update_check = now_secs();
+                    }
+                    self.upd = match result {
+                        Ok(Some(rel)) if manual || rel.version != self.saved.skipped_version => {
+                            Upd::Available(rel)
+                        }
+                        Ok(None) if manual => Upd::UpToDate,
+                        Err(e) if manual => Upd::Failed(e),
+                        _ => Upd::Idle,
+                    };
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => self.upd = Upd::Idle,
+            },
+            Upd::Installing { rx, .. } => match rx.try_recv() {
+                Ok(Ok(())) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Ok(Err(e)) => self.upd = Upd::Failed(e),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100))
+                }
+                Err(_) => self.upd = Upd::Idle,
+            },
+            _ => {}
+        }
+    }
+
+    fn update_banner(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut next: Option<Upd> = None;
+        let mut install: Option<update::Release> = None;
+        ui.add_space(4.0);
+        ui.horizontal(|ui| match &self.upd {
+            Upd::Checking { manual: true, .. } => {
+                ui.spinner();
+                ui.label("Checking for updates…");
+            }
+            Upd::Available(rel) => {
+                ui.label(RichText::new(format!("Tagsort {} is available", rel.version)).strong());
+                ui.label(RichText::new(format!("(you have {})", update::current_version())).weak());
+                if ui.button("What’s New").clicked() {
+                    self.show_notes = Some(rel.clone());
+                }
+                if self.upd_method.automatic() {
+                    if ui
+                        .button(RichText::new("Update and Restart").strong())
+                        .clicked()
+                    {
+                        install = Some(rel.clone());
+                    }
+                } else {
+                    if let update::Method::Manual(reason) = &self.upd_method {
+                        ui.label(RichText::new(reason).weak());
+                    }
+                    if ui.button("Download…").clicked() {
+                        open_path(&rel.page);
+                    }
+                }
+                if ui.button("Skip This Version").clicked() {
+                    self.saved.skipped_version = rel.version.clone();
+                    next = Some(Upd::Idle);
+                }
+                if ui.button("Later").clicked() {
+                    next = Some(Upd::Idle);
+                }
+            }
+            Upd::Installing {
+                version, progress, ..
+            } => {
+                let done = progress.done.load(Ordering::Relaxed);
+                let total = progress.total.load(Ordering::Relaxed);
+                ui.label(format!("Updating to Tagsort {version}…"));
+                ui.add(
+                    egui::ProgressBar::new(if total == 0 {
+                        0.0
+                    } else {
+                        done as f32 / total as f32
+                    })
+                    .desired_width(240.0)
+                    .text(format!("{:.1} MB", done as f64 / 1e6)),
+                );
+            }
+            Upd::UpToDate => {
+                ui.label(format!(
+                    "Tagsort {} is the latest version.",
+                    update::current_version()
+                ));
+                if ui.button("OK").clicked() {
+                    next = Some(Upd::Idle);
+                }
+            }
+            Upd::Failed(e) => {
+                ui.label(RichText::new(format!("Update failed: {e}")).color(Color32::LIGHT_RED));
+                if ui.button("Try Again").clicked() {
+                    next = Some(Upd::Idle);
+                    self.start_update_check(&ctx, true);
+                }
+                if ui.button("Dismiss").clicked() {
+                    next = Some(Upd::Idle);
+                }
+            }
+            _ => {}
+        });
+        ui.add_space(4.0);
+        if let Some(rel) = install {
+            self.start_update_install(&ctx, rel);
+        } else if let Some(n) = next
+            && !matches!(self.upd, Upd::Checking { .. })
+        {
+            self.upd = n;
+        }
+    }
+
     fn menu_state(&self) -> MenuState {
         let verb = if self.saved.rules.action == Action::Copy {
             "Copy"
@@ -265,6 +493,8 @@ impl App {
             has_overrides: !self.overrides.is_empty(),
             files_tab: self.tab == Tab::Files,
             subfolders: self.saved.recursive,
+            auto_update: self.saved.auto_update,
+            checking: matches!(self.upd, Upd::Checking { .. } | Upd::Installing { .. }),
         }
     }
 
@@ -308,6 +538,8 @@ impl App {
             }
             Cmd::About => self.show_about = true,
             Cmd::Website => open_path("https://github.com/Antoinenz/tagsort"),
+            Cmd::CheckUpdates => self.start_update_check(ctx, true),
+            Cmd::ToggleAutoUpdate => self.saved.auto_update = !self.saved.auto_update,
             _ => {}
         }
     }
@@ -451,6 +683,7 @@ impl eframe::App for App {
         let ctx = &ui.ctx().clone();
         self.poll_jobs(ctx);
         self.poll_undo(ctx);
+        self.poll_update(ctx);
         self.refresh_plan();
 
         // ------------------------------------------------------------- menus
@@ -468,6 +701,14 @@ impl eframe::App for App {
         });
         for c in cmds {
             self.run(ctx, c);
+        }
+        let banner = match &self.upd {
+            Upd::Idle => false,
+            Upd::Checking { manual, .. } => *manual,
+            _ => true,
+        };
+        if banner {
+            egui::Panel::top("update").show(ui, |ui| self.update_banner(ui));
         }
         let busy = self.busy();
 
@@ -607,6 +848,33 @@ impl eframe::App for App {
                 Tab::Files => self.files_ui(ui),
             }
         });
+
+        // ---------------------------------------------------- release notes
+        if let Some(rel) = self.show_notes.clone() {
+            let mut open = true;
+            egui::Window::new(format!("What’s New in Tagsort {}", rel.version))
+                .open(&mut open)
+                .collapsible(false)
+                .default_width(520.0)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(420.0)
+                        .show(ui, |ui| {
+                            ui.label(if rel.notes.is_empty() {
+                                "No release notes."
+                            } else {
+                                &rel.notes
+                            });
+                        });
+                    if ui.link("Open the release page").clicked() {
+                        open_path(&rel.page);
+                    }
+                });
+            if !open {
+                self.show_notes = None;
+            }
+        }
 
         // ------------------------------------------------------- about window
         if self.show_about {
