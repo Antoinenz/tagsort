@@ -81,7 +81,11 @@ pub fn list_media(root: &Path, recursive: bool) -> Vec<(PathBuf, Vec<PathBuf>)> 
         files.sort();
         let media: Vec<&PathBuf> = files.iter().filter(|p| is_media(p)).collect();
         for m in &media {
-            let stem = m.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let stem = m
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             let prefix = format!("{stem}.");
             let companions = files
                 .iter()
@@ -110,16 +114,21 @@ fn clean(s: impl AsRef<str>) -> Option<String> {
 }
 
 fn fill(slot: &mut Option<String>, v: Option<String>) -> bool {
-    if slot.is_none() {
-        if let Some(v) = v {
-            *slot = Some(v);
-            return true;
-        }
+    if slot.is_none()
+        && let Some(v) = v
+    {
+        *slot = Some(v);
+        return true;
     }
     false
 }
 
-pub fn read(path: &Path, companions: Vec<PathBuf>, use_ffprobe: bool, from_filename: bool) -> FileMeta {
+pub fn read(
+    path: &Path,
+    companions: Vec<PathBuf>,
+    use_ffprobe: bool,
+    from_filename: bool,
+) -> FileMeta {
     let mut m = FileMeta {
         path: path.to_path_buf(),
         companions,
@@ -127,43 +136,50 @@ pub fn read(path: &Path, companions: Vec<PathBuf>, use_ffprobe: bool, from_filen
     };
 
     // 1. Embedded tags.
-    if let Ok(tagged) = lofty::read_from_path(path) {
-        if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
-            let mut any = false;
-            any |= fill(&mut m.title, tag.title().and_then(clean));
-            any |= fill(&mut m.artist, tag.artist().and_then(clean));
-            any |= fill(&mut m.album, tag.album().and_then(clean));
-            any |= fill(&mut m.genre, tag.genre().and_then(clean));
-            any |= fill(&mut m.album_artist, tag.get_string(ItemKey::AlbumArtist).and_then(clean));
-            let year = tag
-                .get_string(ItemKey::Year)
-                .or_else(|| tag.get_string(ItemKey::RecordingDate))
-                .or_else(|| tag.get_string(ItemKey::ReleaseDate))
-                .and_then(|y| clean(y.chars().take(4).collect::<String>()));
-            any |= fill(&mut m.year, year);
-            if any {
-                m.sources.push("tags");
-            }
+    if let Ok(tagged) = lofty::read_from_path(path)
+        && let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag())
+    {
+        let mut any = false;
+        any |= fill(&mut m.title, tag.title().and_then(clean));
+        any |= fill(&mut m.artist, tag.artist().and_then(clean));
+        any |= fill(&mut m.album, tag.album().and_then(clean));
+        any |= fill(&mut m.genre, tag.genre().and_then(clean));
+        any |= fill(
+            &mut m.album_artist,
+            tag.get_string(ItemKey::AlbumArtist).and_then(clean),
+        );
+        let year = tag
+            .get_string(ItemKey::Year)
+            .or_else(|| tag.get_string(ItemKey::RecordingDate))
+            .or_else(|| tag.get_string(ItemKey::ReleaseDate))
+            .and_then(|y| clean(y.chars().take(4).collect::<String>()));
+        any |= fill(&mut m.year, year);
+        if any {
+            m.sources.push("tags");
         }
     }
 
     // 2. ffprobe for what lofty could not read (mkv, webm, avi...).
-    if use_ffprobe && m.title.is_none() && m.artist.is_none() {
-        if let Some(tags) = ffprobe_tags(path) {
-            let get = |k: &str| tags.get(k).and_then(clean);
-            let mut any = false;
-            any |= fill(&mut m.title, get("title"));
-            any |= fill(&mut m.artist, get("artist").or_else(|| get("author")));
-            any |= fill(&mut m.album_artist, get("album_artist"));
-            any |= fill(&mut m.album, get("album"));
-            any |= fill(&mut m.genre, get("genre"));
-            any |= fill(
-                &mut m.year,
-                get("date").or_else(|| get("year")).map(|y| y.chars().take(4).collect()),
-            );
-            if any {
-                m.sources.push("ffprobe");
-            }
+    if use_ffprobe
+        && m.title.is_none()
+        && m.artist.is_none()
+        && let Some(tags) = ffprobe_tags(path)
+    {
+        let get = |k: &str| tags.get(k).and_then(clean);
+        let mut any = false;
+        any |= fill(&mut m.title, get("title"));
+        any |= fill(&mut m.artist, get("artist").or_else(|| get("author")));
+        any |= fill(&mut m.album_artist, get("album_artist"));
+        any |= fill(&mut m.album, get("album"));
+        any |= fill(&mut m.genre, get("genre"));
+        any |= fill(
+            &mut m.year,
+            get("date")
+                .or_else(|| get("year"))
+                .map(|y| y.chars().take(4).collect()),
+        );
+        if any {
+            m.sources.push("ffprobe");
         }
     }
 
@@ -195,7 +211,11 @@ pub fn read(path: &Path, companions: Vec<PathBuf>, use_ffprobe: bool, from_filen
 
     // 4. File name, "Artist - Title [id]".
     if from_filename && (m.artist.is_none() || m.title.is_none()) {
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let stem = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         let stem = strip_bracket_suffix(&stem);
         let mut any = false;
         if let Some((a, t)) = stem.split_once(" - ") {
@@ -215,10 +235,10 @@ pub fn read(path: &Path, companions: Vec<PathBuf>, use_ffprobe: bool, from_filen
 /// Removes a trailing " [abc123]" (yt-dlp video id) from a file stem.
 fn strip_bracket_suffix(s: &str) -> &str {
     let t = s.trim_end();
-    if t.ends_with(']') {
-        if let Some(i) = t.rfind(" [") {
-            return &t[..i];
-        }
+    if t.ends_with(']')
+        && let Some(i) = t.rfind(" [")
+    {
+        return &t[..i];
     }
     t
 }

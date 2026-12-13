@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -157,17 +157,30 @@ pub struct Plan {
 /// Only separators that are never part of a real name ("AC/DC", "Simon & Garfunkel"
 /// and "Tyler, The Creator" must stay whole).
 const SPLITTERS: &[&str] = &[
-    " feat. ", " feat ", " Feat. ", " Feat ", " ft. ", " Ft. ", " ft ", " featuring ", " Featuring ",
-    " (feat", " (ft", ";", " / ", "\u{0}",
+    " feat. ",
+    " feat ",
+    " Feat. ",
+    " Feat ",
+    " ft. ",
+    " Ft. ",
+    " ft ",
+    " featuring ",
+    " Featuring ",
+    " (feat",
+    " (ft",
+    ";",
+    " / ",
+    "\u{0}",
 ];
 
 pub fn primary_artist(s: &str) -> &str {
     let mut end = s.len();
     for sp in SPLITTERS {
-        if let Some(i) = s.find(sp) {
-            if i > 0 && i < end {
-                end = i;
-            }
+        if let Some(i) = s.find(sp)
+            && i > 0
+            && i < end
+        {
+            end = i;
         }
     }
     s[..end].trim()
@@ -184,7 +197,12 @@ pub fn sanitize(s: &str) -> String {
         .collect();
     out = out.trim().trim_end_matches(['.', ' ']).to_string();
     if out.chars().count() > 120 {
-        out = out.chars().take(120).collect::<String>().trim_end().to_string();
+        out = out
+            .chars()
+            .take(120)
+            .collect::<String>()
+            .trim_end()
+            .to_string();
     }
     if out.is_empty() || out == "." || out == ".." {
         out = "_".into();
@@ -228,7 +246,12 @@ fn existing_dirs(dir: &Path) -> HashMap<String, String> {
     map
 }
 
-pub fn build(metas: &[FileMeta], source: &Path, r: &Rules, overrides: &HashMap<String, bool>) -> Plan {
+pub fn build(
+    metas: &[FileMeta],
+    source: &Path,
+    r: &Rules,
+    overrides: &HashMap<String, bool>,
+) -> Plan {
     let root = dest_root(source, r);
     let existing = existing_dirs(&root);
 
@@ -282,7 +305,11 @@ pub fn build(metas: &[FileMeta], source: &Path, r: &Rules, overrides: &HashMap<S
         if r.use_existing {
             checks.push((
                 exists.is_some(),
-                if exists.is_some() { "folder exists".into() } else { "no folder yet".into() },
+                if exists.is_some() {
+                    "folder exists".into()
+                } else {
+                    "no folder yet".into()
+                },
             ));
         }
         let ok = if checks.is_empty() {
@@ -295,17 +322,48 @@ pub fn build(metas: &[FileMeta], source: &Path, r: &Rules, overrides: &HashMap<S
         let status = if checks.is_empty() {
             Status::Sort("no conditions".into())
         } else if ok {
-            Status::Sort(checks.iter().filter(|c| c.0).map(|c| c.1.as_str()).collect::<Vec<_>>().join(", "))
+            Status::Sort(
+                checks
+                    .iter()
+                    .filter(|c| c.0)
+                    .map(|c| c.1.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
         } else {
-            Status::Hold(checks.iter().filter(|c| !c.0).map(|c| c.1.as_str()).collect::<Vec<_>>().join(", "))
+            Status::Hold(
+                checks
+                    .iter()
+                    .filter(|c| !c.0)
+                    .map(|c| c.1.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
         };
         let enabled = overrides.get(&key).copied().unwrap_or(ok);
-        groups.push(Group { key, folder, files, exists: exists.is_some(), status, enabled, unknown: false });
+        groups.push(Group {
+            key,
+            folder,
+            files,
+            exists: exists.is_some(),
+            status,
+            enabled,
+            unknown: false,
+        });
     }
-    groups.sort_by(|a, b| b.files.len().cmp(&a.files.len()).then_with(|| a.key.cmp(&b.key)));
+    groups.sort_by(|a, b| {
+        b.files
+            .len()
+            .cmp(&a.files.len())
+            .then_with(|| a.key.cmp(&b.key))
+    });
 
     if !unknown.is_empty() {
-        let name = sanitize(if r.unknown_name.trim().is_empty() { "_Unknown" } else { &r.unknown_name });
+        let name = sanitize(if r.unknown_name.trim().is_empty() {
+            "_Unknown"
+        } else {
+            &r.unknown_name
+        });
         let key = "\u{0}unknown".to_string();
         let enabled = overrides.get(&key).copied().unwrap_or(r.unknown_to_folder);
         groups.push(Group {
@@ -333,17 +391,19 @@ pub fn build(metas: &[FileMeta], source: &Path, r: &Rules, overrides: &HashMap<S
         for &i in &g.files {
             let m = &metas[i];
             let mut rel = PathBuf::from(&g.folder);
-            if !g.unknown {
-                if let Some(sub) = r.subfolder.get(m) {
-                    let sub = if r.first_artist_only
-                        && matches!(r.subfolder, Field::Artist | Field::AlbumArtist | Field::Uploader)
-                    {
-                        primary_artist(sub)
-                    } else {
-                        sub
-                    };
-                    rel.push(sanitize(sub));
-                }
+            if !g.unknown
+                && let Some(sub) = r.subfolder.get(m)
+            {
+                let sub = if r.first_artist_only
+                    && matches!(
+                        r.subfolder,
+                        Field::Artist | Field::AlbumArtist | Field::Uploader
+                    ) {
+                    primary_artist(sub)
+                } else {
+                    sub
+                };
+                rel.push(sanitize(sub));
             }
             let dir = root.join(&rel);
             target[i] = Some(rel.to_string_lossy().into_owned());
@@ -352,15 +412,27 @@ pub fn build(metas: &[FileMeta], source: &Path, r: &Rules, overrides: &HashMap<S
             }
             let dst = dir.join(m.path.file_name().unwrap());
             let companions = if r.companions {
-                m.companions.iter().map(|c| (c.clone(), dir.join(c.file_name().unwrap()))).collect()
+                m.companions
+                    .iter()
+                    .map(|c| (c.clone(), dir.join(c.file_name().unwrap())))
+                    .collect()
             } else {
                 Vec::new()
             };
-            ops.push(Op { src: m.path.clone(), dst, companions });
+            ops.push(Op {
+                src: m.path.clone(),
+                dst,
+                companions,
+            });
         }
     }
 
-    Plan { dest_root: root, groups, ops, target }
+    Plan {
+        dest_root: root,
+        groups,
+        ops,
+        target,
+    }
 }
 
 // ---------------------------------------------------------------- applying
@@ -411,7 +483,10 @@ fn ensure_dir(dir: &Path, created: &mut Vec<PathBuf>) -> io::Result<()> {
 fn free_name(dst: &Path) -> Option<(PathBuf, String)> {
     let dir = dst.parent()?;
     let stem = dst.file_stem()?.to_string_lossy().into_owned();
-    let ext = dst.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let ext = dst
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
     (2..10_000).find_map(|n| {
         let new_stem = format!("{stem} ({n})");
         let p = dir.join(format!("{new_stem}{ext}"));
@@ -419,8 +494,21 @@ fn free_name(dst: &Path) -> Option<(PathBuf, String)> {
     })
 }
 
-pub fn apply(ops: &[Op], action: Action, conflict: Conflict, progress: &Arc<AtomicUsize>) -> Outcome {
-    let mut out = Outcome { undo: Undo { action: Some(action), ..Default::default() }, files: 0, skipped: 0, errors: Vec::new() };
+pub fn apply(
+    ops: &[Op],
+    action: Action,
+    conflict: Conflict,
+    progress: &Arc<AtomicUsize>,
+) -> Outcome {
+    let mut out = Outcome {
+        undo: Undo {
+            action: Some(action),
+            ..Default::default()
+        },
+        files: 0,
+        skipped: 0,
+        errors: Vec::new(),
+    };
     for op in ops {
         progress.fetch_add(1, Ordering::Relaxed);
         let dir = op.dst.parent().unwrap();
@@ -428,7 +516,12 @@ pub fn apply(ops: &[Op], action: Action, conflict: Conflict, progress: &Arc<Atom
             out.errors.push(format!("{}: {e}", dir.display()));
             continue;
         }
-        let old_stem = op.src.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let old_stem = op
+            .src
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         let (dst, new_stem) = if op.dst.exists() {
             match conflict {
                 Conflict::Skip => {
@@ -438,7 +531,8 @@ pub fn apply(ops: &[Op], action: Action, conflict: Conflict, progress: &Arc<Atom
                 Conflict::Rename => match free_name(&op.dst) {
                     Some((p, s)) => (p, Some(s)),
                     None => {
-                        out.errors.push(format!("{}: no free name", op.dst.display()));
+                        out.errors
+                            .push(format!("{}: no free name", op.dst.display()));
                         continue;
                     }
                 },
@@ -492,7 +586,10 @@ pub fn undo(u: &Undo) -> Vec<String> {
             Some(Action::Copy) => fs::remove_file(new),
             _ => {
                 if orig.exists() {
-                    Err(io::Error::new(io::ErrorKind::AlreadyExists, "original path is taken again"))
+                    Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "original path is taken again",
+                    ))
                 } else {
                     move_file(new, orig)
                 }
@@ -553,29 +650,52 @@ mod e2e {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("Solo")).unwrap();
         for i in 0..3 {
-            tone(&dir.join(format!("a{i}.mp3")), &[("artist", "Big Band feat. Guest"), ("title", "T")]);
+            tone(
+                &dir.join(format!("a{i}.mp3")),
+                &[("artist", "Big Band feat. Guest"), ("title", "T")],
+            );
         }
         tone(&dir.join("s.mp3"), &[("artist", "solo")]); // matches existing "Solo" folder
         tone(&dir.join("lonely.flac"), &[("artist", "Lonely")]); // 1 file, no folder: stays
         tone(&dir.join("v.mkv"), &[("title", "x")]); // no artist; uploader from info.json
-        fs::write(dir.join("v.info.json"), r#"{"uploader":"Some Channel","title":"Vid"}"#).unwrap();
+        fs::write(
+            dir.join("v.info.json"),
+            r#"{"uploader":"Some Channel","title":"Vid"}"#,
+        )
+        .unwrap();
         fs::write(dir.join("v.jpg"), b"x").unwrap();
         tone(&dir.join("Anon - Song [abc123].mp3"), &[]);
 
         let files = meta::list_media(&dir, false);
-        let metas: Vec<_> = files.into_iter().map(|(p, c)| meta::read(&p, c, true, true)).collect();
+        let metas: Vec<_> = files
+            .into_iter()
+            .map(|(p, c)| meta::read(&p, c, true, true))
+            .collect();
         assert_eq!(metas.len(), 7);
         let v = metas.iter().find(|m| m.file_name() == "v.mkv").unwrap();
         assert_eq!(v.uploader.as_deref(), Some("Some Channel"));
         assert_eq!(v.companions.len(), 2);
-        let anon = metas.iter().find(|m| m.file_name().starts_with("Anon")).unwrap();
+        let anon = metas
+            .iter()
+            .find(|m| m.file_name().starts_with("Anon"))
+            .unwrap();
         assert_eq!(anon.artist.as_deref(), Some("Anon"));
 
-        let mut r = Rules::default();
-        r.min_count = 3;
+        let r = Rules {
+            min_count: 3,
+            ..Default::default()
+        };
         let p = build(&metas, &dir, &r, &HashMap::new());
-        let names: Vec<_> = p.groups.iter().filter(|g| g.enabled).map(|g| g.folder.as_str()).collect();
-        assert!(names.contains(&"Big Band") && names.contains(&"Solo"), "{names:?}");
+        let names: Vec<_> = p
+            .groups
+            .iter()
+            .filter(|g| g.enabled)
+            .map(|g| g.folder.as_str())
+            .collect();
+        assert!(
+            names.contains(&"Big Band") && names.contains(&"Solo"),
+            "{names:?}"
+        );
         assert!(!names.contains(&"Lonely") && !names.contains(&"Some Channel"));
         assert_eq!(p.ops.len(), 4);
 
@@ -589,7 +709,12 @@ mod e2e {
         fs::create_dir_all(dir.join("Big Band")).unwrap();
         fs::write(dir.join("Big Band/a0.mp3"), b"old").unwrap();
         let p = build(&metas, &dir, &r, &ov);
-        let out = apply(&p.ops, Action::Move, Conflict::Rename, &Arc::new(AtomicUsize::new(0)));
+        let out = apply(
+            &p.ops,
+            Action::Move,
+            Conflict::Rename,
+            &Arc::new(AtomicUsize::new(0)),
+        );
         assert!(out.errors.is_empty(), "{:?}", out.errors);
         assert!(dir.join("Big Band/a0 (2).mp3").exists());
         assert!(dir.join("Solo/s.mp3").exists());
@@ -600,7 +725,9 @@ mod e2e {
 
         let errs = undo(&out.undo);
         assert!(errs.is_empty(), "{errs:?}");
-        assert!(dir.join("a0.mp3").exists() && dir.join("v.jpg").exists() && dir.join("s.mp3").exists());
+        assert!(
+            dir.join("a0.mp3").exists() && dir.join("v.jpg").exists() && dir.join("s.mp3").exists()
+        );
         assert!(!dir.join("Some Channel").exists());
         assert!(dir.join("Big Band/a0.mp3").exists()); // pre-existing file untouched
         fs::remove_dir_all(&dir).unwrap();
