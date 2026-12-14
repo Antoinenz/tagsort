@@ -3970,6 +3970,7 @@ dependencies = [
 name = "tagsort"
 version = "0.3.2"
 dependencies = [
+ "arboard",
  "dirs",
  "ed25519-dalek",
  "eframe",

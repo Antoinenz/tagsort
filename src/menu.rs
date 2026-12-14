@@ -54,7 +54,7 @@ pub use native::NativeMenu;
 
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{Cmd, MenuState, REVEAL_LABEL};
+    use super::{Cmd, MenuState, REVEAL_LABEL, egui};
     use muda::accelerator::{Accelerator, Code, Modifiers};
     use muda::{
         AboutMetadata, CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem,
@@ -62,9 +62,42 @@ mod native {
     };
     use std::sync::mpsc::{Receiver, channel};
 
+    #[derive(Clone, Copy)]
+    enum Edit {
+        Cut,
+        Copy,
+        Paste,
+        SelectAll,
+    }
+
+    impl Edit {
+        fn event(self) -> Option<egui::Event> {
+            Some(match self {
+                Edit::Cut => egui::Event::Cut,
+                Edit::Copy => egui::Event::Copy,
+                Edit::Paste => egui::Event::Paste(
+                    arboard::Clipboard::new()
+                        .and_then(|mut c| c.get_text())
+                        .ok()
+                        .filter(|t| !t.is_empty())?,
+                ),
+                Edit::SelectAll => egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+            })
+        }
+    }
+
     pub struct NativeMenu {
         _menu: Menu,
         ids: Vec<(MenuId, Cmd)>,
+        edit: Vec<(MenuId, Edit)>,
+        /// Commands that arrived while `edit_events` drained the channel.
+        queued: Vec<MenuId>,
         rx: Receiver<MenuId>,
         state: Option<MenuState>,
         open: MenuItem,
@@ -100,6 +133,13 @@ mod native {
             let folders = CheckMenuItem::new("Folders", true, true, acc(cmd, Code::Digit1));
             let files = CheckMenuItem::new("Files", true, false, acc(cmd, Code::Digit2));
             let find = MenuItem::new("Find…", true, acc(cmd, Code::KeyF));
+            // Not muda's predefined items: those send copy: and friends to the
+            // window's view, which ignores them, and they take the keys away
+            // from egui. These hand egui the matching events instead.
+            let cut = MenuItem::new("Cut", true, acc(cmd, Code::KeyX));
+            let copy = MenuItem::new("Copy", true, acc(cmd, Code::KeyC));
+            let paste = MenuItem::new("Paste", true, acc(cmd, Code::KeyV));
+            let select_all = MenuItem::new("Select All", true, acc(cmd, Code::KeyA));
             let subfolders = CheckMenuItem::new("Include Subfolders", true, false, None);
             let apply = MenuItem::new("Move Files…", false, acc(cmd, Code::Enter));
             let undo = MenuItem::new("Undo Last Run", false, None);
@@ -147,14 +187,7 @@ mod native {
             let edit_menu = Submenu::with_items(
                 "Edit",
                 true,
-                &[
-                    &PredefinedMenuItem::cut(None),
-                    &PredefinedMenuItem::copy(None),
-                    &PredefinedMenuItem::paste(None),
-                    &PredefinedMenuItem::select_all(None),
-                    &sep(),
-                    &find,
-                ],
+                &[&cut, &copy, &paste, &select_all, &sep(), &find],
             )
             .unwrap();
             let view_menu = Submenu::with_items(
@@ -225,9 +258,17 @@ mod native {
                 (check_updates.id().clone(), Cmd::CheckUpdates),
                 (auto_update.id().clone(), Cmd::ToggleAutoUpdate),
             ];
+            let edit = vec![
+                (cut.id().clone(), Edit::Cut),
+                (copy.id().clone(), Edit::Copy),
+                (paste.id().clone(), Edit::Paste),
+                (select_all.id().clone(), Edit::SelectAll),
+            ];
             NativeMenu {
                 _menu: menu,
                 ids,
+                edit,
+                queued: Vec::new(),
                 rx,
                 state: None,
                 open,
@@ -245,10 +286,25 @@ mod native {
             }
         }
 
+        /// Text-editing events for the Edit menu items chosen since the last
+        /// frame. Call before the frame runs (eframe's `raw_input_hook`), so text
+        /// boxes see them like key presses; other commands wait for `commands`.
+        pub fn edit_events(&mut self) -> Vec<egui::Event> {
+            let mut out = Vec::new();
+            for id in self.rx.try_iter() {
+                match self.edit.iter().find(|(i, _)| *i == id) {
+                    Some((_, e)) => out.extend(e.event()),
+                    None => self.queued.push(id),
+                }
+            }
+            out
+        }
+
         /// Menu commands chosen since the last frame.
-        pub fn commands(&self) -> Vec<Cmd> {
-            self.rx
-                .try_iter()
+        pub fn commands(&mut self) -> Vec<Cmd> {
+            let mut ids = std::mem::take(&mut self.queued);
+            ids.extend(self.rx.try_iter());
+            ids.into_iter()
                 .filter_map(|id| self.ids.iter().find(|(i, _)| *i == id).map(|(_, c)| *c))
                 .collect()
         }
