@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.3] - 2026-12-14
+
+- macOS: Cmd+C, Cmd+V, Cmd+X and Cmd+A work in text boxes again (the Edit menu used to take those keys without passing them on).
+- Update and Restart opens the new version reliably on macOS; before, the app sometimes stayed closed after updating.
+
 ## [0.3.2] - 2026-12-14
 
 - macOS: the Dock shows Tagsort's own icon instead of a generic one while it runs.
