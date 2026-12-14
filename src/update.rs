@@ -452,8 +452,18 @@ fn extract_exe(archive: &Path, dest: &Path) -> Result<(), String> {
 fn relaunch_after_exit(target: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
+        // For a bundle: give LaunchServices a moment to forget the old
+        // instance, tell it the bundle changed, then open a new instance and
+        // check that it is running, trying again a couple of times if not.
+        // A plain `open` right after exit sometimes only "activated" the
+        // instance that was going away, so nothing came back.
         let open = if target.extension().is_some_and(|e| e == "app") {
-            "open \"$1\""
+            "sleep 1; \
+             /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f \"$1\" >/dev/null 2>&1; \
+             for i in 1 2 3; do \
+               open -n \"$1\"; sleep 4; \
+               pgrep -f \"$1/Contents/MacOS/\" >/dev/null && exit 0; \
+             done"
         } else {
             "\"$1\" >/dev/null 2>&1 &"
         };
