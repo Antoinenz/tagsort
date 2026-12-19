@@ -783,7 +783,7 @@ mod e2e {
         fs::write(dir.join("v.jpg"), b"x").unwrap();
         tone(&dir.join("Anon - Song [abc123].mp3"), &[]);
 
-        let files = meta::list_media(&dir, false);
+        let files = meta::list_media(&dir, false, &meta::Exclude::default());
         let metas: Vec<_> = files
             .into_iter()
             .map(|(p, c)| meta::read(&p, c, true, true))

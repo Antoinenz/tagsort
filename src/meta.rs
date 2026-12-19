@@ -90,7 +90,41 @@ pub fn ffprobe_available() -> bool {
 }
 
 /// Lists media files (optionally recursive) and attaches companions.
-pub fn list_media(root: &Path, recursive: bool) -> Vec<(PathBuf, Vec<PathBuf>)> {
+/// Folders left out of a scan. An entry with a path separator is a folder (and
+/// everything under it); a bare name skips every folder with that name.
+#[derive(Default)]
+pub struct Exclude {
+    paths: Vec<PathBuf>,
+    names: Vec<String>,
+}
+
+impl Exclude {
+    pub fn new(entries: &[String]) -> Self {
+        let mut ex = Exclude::default();
+        for e in entries.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
+            if e.contains('/') || e.contains('\\') {
+                ex.paths
+                    .push(PathBuf::from(e.trim_end_matches(['/', '\\'])));
+            } else {
+                ex.names.push(e.to_lowercase());
+            }
+        }
+        ex
+    }
+
+    pub fn skips(&self, dir: &Path) -> bool {
+        if self.paths.iter().any(|p| dir.starts_with(p)) {
+            return true;
+        }
+        let name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        self.names.contains(&name)
+    }
+}
+
+pub fn list_media(root: &Path, recursive: bool, exclude: &Exclude) -> Vec<(PathBuf, Vec<PathBuf>)> {
     let mut out = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {
@@ -104,7 +138,7 @@ pub fn list_media(root: &Path, recursive: bool) -> Vec<(PathBuf, Vec<PathBuf>)> 
             }
             match entry.file_type() {
                 Ok(t) if t.is_dir() => {
-                    if recursive {
+                    if recursive && !exclude.skips(&p) {
                         dirs.push(p);
                     }
                 }
@@ -298,4 +332,35 @@ fn ffprobe_tags(path: &Path) -> Option<HashMap<String, String>> {
             .filter_map(|(k, v)| v.as_str().map(|s| (k.to_ascii_lowercase(), s.to_string())))
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod exclude_tests {
+    use super::*;
+
+    #[test]
+    fn skips_paths_and_names() {
+        let root = std::env::temp_dir().join(format!("tagsort-ex-{}", std::process::id()));
+        for d in ["a", "a/deep", "Extras", "b", "b/extras", "c"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+            fs::write(root.join(d).join("x.mp3"), b"").unwrap();
+        }
+        let a = root.join("a").to_string_lossy().into_owned();
+        let ex = Exclude::new(&[a, "extras".into(), "  ".into()]);
+        let mut got: Vec<String> = list_media(&root, true, &ex)
+            .into_iter()
+            .map(|(p, _)| {
+                p.parent()
+                    .unwrap()
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        got.sort();
+        assert_eq!(got, ["b", "c"]);
+        assert_eq!(list_media(&root, true, &Exclude::default()).len(), 6);
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

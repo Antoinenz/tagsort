@@ -97,6 +97,8 @@ fn update_from_cli() -> i32 {
 struct Saved {
     source: String,
     recursive: bool,
+    /// Folders the scan leaves out: full paths, or bare names.
+    exclude: Vec<String>,
     use_ffprobe: bool,
     from_filename: bool,
     rules: Rules,
@@ -110,6 +112,7 @@ impl Default for Saved {
         Saved {
             source: String::new(),
             recursive: false,
+            exclude: Vec::new(),
             use_ffprobe: true,
             from_filename: true,
             rules: Rules::default(),
@@ -171,6 +174,7 @@ struct App {
     show_notes: Option<update::Release>,
     saved: Saved,
     ffprobe: bool,
+    exclude_name: String,
     metas: Vec<FileMeta>,
     scanned_root: Option<PathBuf>,
     scan: Option<Job<Vec<FileMeta>>>,
@@ -209,6 +213,7 @@ impl App {
             show_notes: None,
             saved,
             ffprobe: meta::ffprobe_available(),
+            exclude_name: String::new(),
             metas: Vec::new(),
             scanned_root: None,
             scan: None,
@@ -256,7 +261,7 @@ impl App {
             self.saved.use_ffprobe && self.ffprobe,
             self.saved.from_filename,
         );
-        let files = meta::list_media(&root, recursive);
+        let files = meta::list_media(&root, recursive, &meta::Exclude::new(&self.saved.exclude));
         let done = Arc::new(AtomicUsize::new(0));
         let (tx, rx) = channel();
         let total = files.len();
@@ -481,6 +486,92 @@ impl App {
             && !matches!(self.upd, Upd::Checking { .. })
         {
             self.upd = n;
+        }
+    }
+
+    /// "Skip folders" menu: folders the scan leaves out.
+    fn exclude_ui(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let label = match self.saved.exclude.len() {
+            0 => "Skip folders…".to_string(),
+            n => format!("Skipping {n} folder{}…", if n == 1 { "" } else { "s" }),
+        };
+        let mut rescan = false;
+        let button = ui.add_enabled_ui(self.saved.recursive && !busy, |ui| {
+            egui::containers::menu::MenuButton::new(label)
+                .config(
+                    egui::containers::menu::MenuConfig::new()
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                )
+                .ui(ui, |ui| {
+                    ui.set_min_width(320.0);
+                    ui.label("Subfolders left out of the scan:");
+                    let mut remove = None;
+                    for (i, e) in self.saved.exclude.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .small_button("✕")
+                                .on_hover_text("Stop skipping")
+                                .clicked()
+                            {
+                                remove = Some(i);
+                            }
+                            let shown = Path::new(e)
+                                .strip_prefix(self.saved.source.trim())
+                                .map(|r| r.display().to_string())
+                                .unwrap_or_else(|_| e.clone());
+                            if e.contains(['/', '\\']) {
+                                ui.label(shown).on_hover_text(e);
+                            } else {
+                                ui.label(format!("any folder named \"{e}\""));
+                            }
+                        });
+                    }
+                    if let Some(i) = remove {
+                        self.saved.exclude.remove(i);
+                        rescan = true;
+                    }
+                    if self.saved.exclude.is_empty() {
+                        ui.weak("None yet.");
+                    }
+                    ui.separator();
+                    if ui.button("Add a folder…").clicked()
+                        && let Some(p) = pick_folder(&self.saved.source)
+                        && !self.saved.exclude.contains(&p)
+                    {
+                        self.saved.exclude.push(p);
+                        rescan = true;
+                    }
+                    ui.horizontal(|ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.exclude_name)
+                                .desired_width(180.0)
+                                .hint_text("or a folder name, e.g. Extras"),
+                        );
+                        let enter =
+                            resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let name = self.exclude_name.trim().to_string();
+                        if (ui
+                            .add_enabled(!name.is_empty(), egui::Button::new("Add"))
+                            .clicked()
+                            || enter)
+                            && !name.is_empty()
+                        {
+                            if !self.saved.exclude.contains(&name) {
+                                self.saved.exclude.push(name);
+                                rescan = true;
+                            }
+                            self.exclude_name.clear();
+                        }
+                    });
+                })
+                .0
+        });
+        button
+            .response
+            .on_disabled_hover_text("Turn on Include subfolders to skip some of them")
+            .on_hover_text("Leave some subfolders out of the scan");
+        if rescan && Path::new(self.saved.source.trim()).is_dir() {
+            self.start_scan();
         }
     }
 
@@ -759,6 +850,7 @@ impl eframe::App for App {
                     &mut self.saved.from_filename,
                     "Guess from file name (\"Artist - Title\")",
                 );
+                self.exclude_ui(ui, busy);
             });
             ui.add_space(4.0);
         });
