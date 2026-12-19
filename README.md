@@ -45,7 +45,7 @@ To build from source: `cargo run --release -- /path/to/folder` (the folder argum
 
 ## Usage
 
-1. Choose a folder (tick **Include subfolders** to scan deeper).
+1. Choose a folder (tick **Include subfolders** to scan deeper; **Skip folders…** leaves some of them out, by path or by name).
 2. Set the rules on the left. The **Folders** tab shows which groups will be sorted and why; **Files** shows every file's details and where it goes.
 3. Click **Move N files** (⌘↩ / Ctrl+Enter). **Undo last run** (Sort menu) puts everything back, even after restarting the app.
 
