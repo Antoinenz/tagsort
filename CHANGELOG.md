@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.0] - 2026-12-20
+
+- **Skip folders…** next to the scan options leaves chosen subfolders out of the scan: pick a folder (it and everything inside it are skipped), or type a name such as `Extras` to skip every folder with that name. Kept between launches.
+
 ## [0.3.3] - 2026-12-14
 
 - macOS: Cmd+C, Cmd+V, Cmd+X and Cmd+A work in text boxes again (the Edit menu used to take those keys without passing them on).
